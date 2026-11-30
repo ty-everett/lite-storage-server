@@ -1,7 +1,5 @@
-# UHRP Lite
+# Retired repository
 
-> **⚠️ This repository is being archived.**
->
-> Development has moved to the [ts-stack monorepo](https://github.com/bsv-blockchain/ts-stack/tree/main/infrastructure%20components/uhrp-server-basic). Open issues will be migrated there. This repository will be archived in the coming days — please open new issues and PRs in the monorepo going forward.
+Use the basic UHRP server in TS Stack for source changes, build instructions and releases.
 
-For simple folk
+[Maintained source](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-basic) · [Historical README](https://github.com/bsv-blockchain/lite-storage-server/blob/c8ef91d1322299cfa7e26cad999dd03227c7b647/README.md)
