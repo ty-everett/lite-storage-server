@@ -17,7 +17,7 @@
     "@bsv/sdk": "2.6.0",
     "@bsv/wallet-toolbox-client": "2.13.0",
     "axios": "1.20.0",
-    "body-parser": "1.20.8",
+    "body-parser": "1.20.9",
     "dotenv": "16.6.1",
     "express": "4.22.3",
     "mysql2": "3.27.0"
