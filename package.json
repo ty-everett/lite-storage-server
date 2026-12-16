@@ -11,21 +11,23 @@
   "author": "Ty Everett",
   "license": "SEE LICENSE IN LICENSE.txt",
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1174.0",
     "@bsv/auth-express-middleware": "2.2.3",
     "@bsv/payment-express-middleware": "2.1.6",
     "@bsv/sdk": "2.6.0",
     "@bsv/wallet-toolbox-client": "2.13.0",
     "axios": "1.20.0",
-    "body-parser": "1.20.8",
+    "body-parser": "1.20.9",
     "dotenv": "16.6.1",
-    "express": "4.22.3"
+    "express": "4.22.3",
+    "mysql2": "3.27.0"
   },
   "scripts": {
     "start": "ts-node src/index.ts",
     "dev": "nodemon --watch .env --watch src --exec \"node --inspect=0.0.0.0 -r ts-node/register src/index.ts\"",
     "build": "tsc",
     "test": "jest",
-    "test:security": "npm run build && node scripts/test-upload-boundary.js && node scripts/test-cdn-storage.js && node scripts/test-graceful-shutdown.js",
+    "test:security": "npm run build && node scripts/test-upload-boundary.js && node scripts/test-cdn-storage.js && node scripts/test-cdn-catalog.js && node scripts/test-graceful-shutdown.js",
     "test:watch": "jest --watch",
     "lint": "standard --fix ."
   },
