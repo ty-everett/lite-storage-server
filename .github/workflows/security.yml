@@ -26,6 +26,10 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - name: Build and check the production runtime
         run: |
+          # Both stages use the same digest-pinned public Node base.
+          # Keep this build independent of runner-wide Docker logins.
+          export DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/uhrp-docker.XXXXXXXX")"
+          trap 'rm -rf -- "${DOCKER_CONFIG:?}"' EXIT
           docker build --pull --tag "uhrp-security-ci:$GITHUB_SHA" .
           docker run --rm --network none --entrypoint node "uhrp-security-ci:$GITHUB_SHA" -e '
             const assert = require("node:assert/strict");
