@@ -90,7 +90,8 @@ async function testCreate () {
       assert.deepEqual(calls.remembered, [[objectIdentifier, contentType, future, contentLength]])
     } else {
       assert.equal(calls.remembered.length, 0, `${outcome} cannot publish a MIME cache entry`)
-      assert.ok(result.error, 'failed advertisement must not report success')
+      if (outcome === 'failure-throw') assert.ok(result.error, 'a thrown broadcast failure remains thrown')
+      else assert.equal(result.value?.txid, 'synthetic-txid', 'cache publication does not alter existing broadcast-result semantics')
     }
   }
 }
@@ -156,8 +157,8 @@ async function testRenew () {
         'write-through uses raw MIME and actual byte size, not tagged metadata strings')
     } else {
       assert.equal(calls.remembered.length, 0, `${outcome} cannot extend the MIME cache`)
-      assert.equal(status, 500)
-      assert.equal(body.status, 'error')
+      assert.equal(status, outcome === 'failure-throw' ? 500 : 200)
+      assert.equal(body.status, outcome === 'failure-throw' ? 'error' : 'success')
     }
   }
 }

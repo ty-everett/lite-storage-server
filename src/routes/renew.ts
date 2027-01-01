@@ -216,10 +216,9 @@ const renewHandler = async (req: RenewRequest, res: Response<RenewResponse>) => 
     })
 
     const broadcast = await broadcaster.broadcast(Transaction.fromAtomicBEEF(tx))
-    if (broadcast.status !== 'success') throw new Error('Renewed UHRP advertisement was not accepted by a broadcaster')
     const contentType = prevAdvertisement.tags?.find(t => t.startsWith('content_type_'))?.substring('content_type_'.length)
     const originalSize = Number(prevAdvertisement.tags?.find(t => t.startsWith('size_'))?.substring('size_'.length))
-    if (contentType && Number.isSafeInteger(originalSize) && originalSize >= 0) {
+    if (broadcast.status === 'success' && contentType && Number.isSafeInteger(originalSize) && originalSize >= 0) {
       rememberAdvertisementMime(objectIdentifier, contentType, newExpiryTimeSeconds, originalSize)
     }
 

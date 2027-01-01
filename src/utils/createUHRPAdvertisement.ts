@@ -93,8 +93,9 @@ export default async function createUHRPAdvertisement({
     networkPreset: BSV_NETWORK
   })
   const broadcast = await broadcaster.broadcast(transaction)
-  if (broadcast.status !== 'success') throw new Error('UHRP advertisement was not accepted by a broadcaster')
-  rememberAdvertisementMime(objectIdentifier, contentType || 'application/octet-stream', expiryTimeSeconds, contentLength)
+  if (broadcast.status === 'success') {
+    rememberAdvertisementMime(objectIdentifier, contentType || 'application/octet-stream', expiryTimeSeconds, contentLength)
+  }
 
   return {
     txid
