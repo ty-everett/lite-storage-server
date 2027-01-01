@@ -108,6 +108,29 @@ placed in `public/cdn` will be accessible at
 
 ## Development
 
+### Reading stored CDN objects during a metadata outage
+
+Public `/cdn/<objectId>` reads do not require authentication or a payment. A
+cached advertisement Content-Type is preferred. On a cache miss, the server
+waits at most 200 ms for wallet initialization and advertisement lookup, then
+uses the existing bounded 512-byte file sniffing fallback. The stored bytes,
+HEAD and Range behavior are unchanged. A slow successful lookup can supply
+the advertised type on the next request. During an outage an ambiguous format
+may be served as `text/plain` or `application/octet-stream` until metadata is
+available; the fallback is not cached as advertisement metadata.
+
+Readers of the same object share one lookup. At most 32 underlying metadata
+lookups may remain pending; after that, other reads use local fallback
+immediately. An RPC that has not settled retains its slot because the wallet
+API has no cancellation contract. This bounds pending work without pretending
+a timeout cancelled the provider operation. Upload, renewal, advertisement
+expiry selection, authentication and retention rules are unchanged.
+
+`npm run test:security` includes a real loopback HTTP test with stored fixture
+bytes and deliberately stalled wallet initialization/lookup. It also checks
+concurrency bounds, late metadata, HEAD, Range, missing files and path
+confinement. No real wallet or payment is used.
+
 Install dependencies and start the server in watch mode:
 
 ```bash

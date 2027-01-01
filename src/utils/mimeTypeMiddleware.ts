@@ -10,6 +10,10 @@ import { Utils } from '@bsv/sdk'
 const mimeTypeCache = new Map<string, string>()
 const CACHE_TTL = 5 * 60 * 1000 // 5 minutes in milliseconds
 const cacheTimestamps = new Map<string, number>()
+// Metadata improves Content-Type but must not block already stored public bytes.
+const MIME_LOOKUP_BUDGET_MS = 200
+const MAX_PENDING_MIME_LOOKUPS = 32
+const pendingMimeLookups = new Map<string, Promise<string | null>>()
 
 /**
  * Fallback MIME type mapping based on common file extensions
@@ -51,7 +55,7 @@ const extensionMimeMap: { [key: string]: string } = {
 /**
  * Get MIME type from UHRP advertisement tags
  */
-async function getMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
+async function lookupMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
   // Check cache first
   const cacheKey = objectIdentifier
   const cachedMimeType = mimeTypeCache.get(cacheKey)
@@ -103,6 +107,28 @@ async function getMimeTypeFromAdvertisement(objectIdentifier: string): Promise<s
     console.error('Error fetching MIME type from advertisement:', error)
     return null
   }
+}
+
+function getMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
+  const cachedMimeType = mimeTypeCache.get(objectIdentifier)
+  const cacheTime = cacheTimestamps.get(objectIdentifier)
+  if (cachedMimeType && cacheTime && (Date.now() - cacheTime) < CACHE_TTL) {
+    return Promise.resolve(cachedMimeType)
+  }
+  // Keep one shared deadline result until the underlying RPC actually settles.
+  // A hung provider therefore cannot grow unbounded RPCs, timers or listeners.
+  const pending = pendingMimeLookups.get(objectIdentifier)
+  if (pending) return pending
+  if (pendingMimeLookups.size >= MAX_PENDING_MIME_LOOKUPS) return Promise.resolve(null)
+  let finish!: (mimeType: string | null) => void
+  const result = new Promise<string | null>(resolve => { finish = resolve })
+  const deadline = setTimeout(() => finish(null), MIME_LOOKUP_BUDGET_MS)
+  pendingMimeLookups.set(objectIdentifier, result)
+  void lookupMimeTypeFromAdvertisement(objectIdentifier).then(finish).finally(() => {
+    clearTimeout(deadline)
+    pendingMimeLookups.delete(objectIdentifier)
+  })
+  return result
 }
 
 /**
@@ -182,7 +208,12 @@ export const cdnMimeTypeMiddleware = async (req: Request, res: Response, next: N
     return next()
   }
 
-  const filePath = path.join(__dirname, '../../public/cdn', objectIdentifier)
+  const cdnRoot = path.resolve(__dirname, '../../public/cdn')
+  const filePath = path.resolve(cdnRoot, objectIdentifier)
+  if (path.dirname(filePath) !== cdnRoot || objectIdentifier !== path.basename(objectIdentifier) || objectIdentifier.includes('\\')) {
+    res.status(400).end('Invalid CDN object path')
+    return
+  }
   
   // Check if file exists
   if (!fs.existsSync(filePath)) {
@@ -197,6 +228,8 @@ export const cdnMimeTypeMiddleware = async (req: Request, res: Response, next: N
     if (!mimeType || mimeType === 'application/octet-stream') {
       mimeType = detectMimeTypeFromContent(filePath)
     }
+
+    if (req.destroyed || res.destroyed || res.writableEnded) return
     
     // Set the content type header
     res.setHeader('Content-Type', mimeType || 'application/octet-stream')
