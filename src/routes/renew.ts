@@ -3,6 +3,7 @@ import getPriceForFile from '../utils/getPriceForFile'
 import { getWallet } from '../utils/walletSingleton'
 import { PushDrop, SHIPBroadcaster, StorageUtils, TopicBroadcaster, Transaction, UnlockingScript, Utils } from '@bsv/sdk'
 import { getMetadata } from '../utils/getMetadata'
+import { rememberAdvertisementMime } from '../utils/mimeTypeMiddleware'
 
 const BSV_NETWORK = process.env.BSV_NETWORK as 'mainnet' | 'testnet'
 
@@ -152,6 +153,12 @@ const renewHandler = async (req: RenewRequest, res: Response<RenewResponse>) => 
     if (prevAdvertisement.tags) {
       const uploaderTag = prevAdvertisement.tags.find(t => t.startsWith('uploader_identity_key_'))
       if (uploaderTag) newTags.push(uploaderTag)
+      // Renewal must preserve the original file metadata used by /find and
+      // public reads, rather than dropping MIME/name/size from the replacement.
+      for (const prefix of ['content_type_', 'name_', 'size_']) {
+        const tag = prevAdvertisement.tags.find(t => t.startsWith(prefix))
+        if (tag) newTags.push(tag)
+      }
     }
     newTags.push(`uhrp_url_${Utils.toHex(Utils.toArray(uhrpUrl, 'utf8'))}`)
     newTags.push(`object_identifier_${Utils.toHex(Utils.toArray(objectIdentifier, 'utf8'))}`)
@@ -208,7 +215,12 @@ const renewHandler = async (req: RenewRequest, res: Response<RenewResponse>) => 
       networkPreset: BSV_NETWORK
     })
 
-    await broadcaster.broadcast(Transaction.fromAtomicBEEF(tx))
+    const broadcast = await broadcaster.broadcast(Transaction.fromAtomicBEEF(tx))
+    const contentType = prevAdvertisement.tags?.find(t => t.startsWith('content_type_'))?.substring('content_type_'.length)
+    const originalSize = Number(prevAdvertisement.tags?.find(t => t.startsWith('size_'))?.substring('size_'.length))
+    if (broadcast.status === 'success' && contentType && Number.isSafeInteger(originalSize) && originalSize >= 0) {
+      rememberAdvertisementMime(objectIdentifier, contentType, newExpiryTimeSeconds, originalSize)
+    }
 
     return res.status(200).json({
       status: 'success',
