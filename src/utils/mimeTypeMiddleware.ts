@@ -4,125 +4,142 @@ import fs from 'fs'
 import { getWallet } from './walletSingleton'
 import { Utils } from '@bsv/sdk'
 
-/**
- * Cache to store MIME types for object identifiers to avoid repeated database lookups
- */
-const mimeTypeCache = new Map<string, string>()
-const CACHE_TTL = 5 * 60 * 1000 // 5 minutes in milliseconds
-const cacheTimestamps = new Map<string, number>()
-// Metadata improves Content-Type but must not block already stored public bytes.
+interface MimeEntry {
+  mimeType: string
+  expiryTime: number
+  cachedAt: number
+  fileIdentity: string
+}
+const mimeTypeCache = new Map<string, MimeEntry>()
+const CACHE_TTL = 5 * 60 * 1000
 const MIME_LOOKUP_BUDGET_MS = 200
 const MAX_PENDING_MIME_LOOKUPS = 32
 const pendingMimeLookups = new Map<string, Promise<string | null>>()
+const cdnRoot = path.resolve(__dirname, '../../public/cdn')
 
-/**
- * Fallback MIME type mapping based on common file extensions
- * This is used as a last resort if we can't find the MIME type in the UHRP advertisements
- */
-const extensionMimeMap: { [key: string]: string } = {
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.css': 'text/css',
-  '.js': 'application/javascript',
-  '.json': 'application/json',
-  '.xml': 'application/xml',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.pdf': 'application/pdf',
-  '.zip': 'application/zip',
-  '.tar': 'application/x-tar',
-  '.gz': 'application/gzip',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.mp4': 'video/mp4',
-  '.avi': 'video/x-msvideo',
-  '.mov': 'video/quicktime',
-  '.wmv': 'video/x-ms-wmv',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf'
+function objectPath(objectIdentifier: string): string | undefined {
+  const filePath = path.resolve(cdnRoot, objectIdentifier)
+  if (path.dirname(filePath) !== cdnRoot || objectIdentifier !== path.basename(objectIdentifier) || objectIdentifier.includes('\\')) return
+  return filePath
 }
 
-/**
- * Get MIME type from UHRP advertisement tags
- */
-async function lookupMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
-  // Check cache first
-  const cacheKey = objectIdentifier
-  const cachedMimeType = mimeTypeCache.get(cacheKey)
-  const cacheTime = cacheTimestamps.get(cacheKey)
-  
-  if (cachedMimeType && cacheTime && (Date.now() - cacheTime) < CACHE_TTL) {
-    return cachedMimeType
-  }
+function fileIdentity(objectIdentifier: string, expectedSize?: number): string | undefined {
+  const filePath = objectPath(objectIdentifier)
+  if (!filePath) return
+  try {
+    const stat = fs.lstatSync(filePath)
+    if (!stat.isFile() || stat.isSymbolicLink() || (expectedSize !== undefined && expectedSize !== stat.size)) return
+    return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')
+  } catch { return }
+}
 
+// Only the existing advertisement supplies a non-guessable MIME type (JS/CSS,
+// fonts, etc.). Bind it to this exact local file and its unexpired advertisement.
+export function rememberAdvertisementMime(objectIdentifier: string, mimeType: string, expiryTime: number, size?: number): void {
+  if (!mimeType || /[\r\n]/.test(mimeType) || !Number.isFinite(expiryTime) || expiryTime <= Date.now() / 1000) return
+  const identity = fileIdentity(objectIdentifier, size)
+  if (!identity) return
+  const previous = mimeTypeCache.get(objectIdentifier)
+  if (previous && previous.fileIdentity === identity && previous.expiryTime > expiryTime) return
+  mimeTypeCache.set(objectIdentifier, { mimeType, expiryTime, cachedAt: Date.now(), fileIdentity: identity })
+}
+
+function cachedEntry(objectIdentifier: string): MimeEntry | undefined {
+  const entry = mimeTypeCache.get(objectIdentifier)
+  if (!entry) return
+  if (entry.expiryTime <= Date.now() / 1000 || entry.fileIdentity !== fileIdentity(objectIdentifier)) {
+    mimeTypeCache.delete(objectIdentifier)
+    return
+  }
+  return entry
+}
+
+function readAdvertisement(tags: string[] | undefined): { mimeType: string, expiryTime: number, size?: number } | undefined {
+  const mimeType = tags?.find(t => t.startsWith('content_type_'))?.substring('content_type_'.length)
+  const expiry = tags?.find(t => t.startsWith('expiry_time_'))?.substring('expiry_time_'.length)
+  const sizeTag = tags?.find(t => t.startsWith('size_'))?.substring('size_'.length)
+  const expiryTime = Number(expiry)
+  const size = sizeTag === undefined ? undefined : Number(sizeTag)
+  if (!mimeType || /[\r\n]/.test(mimeType) || !Number.isFinite(expiryTime) || expiryTime <= Date.now() / 1000 ||
+      (size !== undefined && (!Number.isSafeInteger(size) || size < 0))) return
+  return { mimeType, expiryTime, size }
+}
+
+/** Prime the existing memory cache before accepting public requests. */
+export async function primeAdvertisementMimeCache(wallet: Awaited<ReturnType<typeof getWallet>>): Promise<{ pages: number, outputs: number, cachedFiles: number }> {
+  const deadline = Date.now() + 30000
+  const seen = new Set<string>()
+  let count = 0
+  let expectedTotal: number | undefined
+  for (let page = 0; page < 100; page++) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const result = await Promise.race([
+      wallet.listOutputs({ basket: 'uhrp advertisements', includeTags: true, limit: 500, offset: page * 500 }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('CDN advertisement inventory exceeded its startup deadline')), Math.max(1, deadline - Date.now()))
+      })
+    ]).finally(() => clearTimeout(timer))
+    if (!Array.isArray(result.outputs) || result.outputs.length > 500) throw new Error('Invalid CDN advertisement inventory page')
+    if (result.totalOutputs !== undefined) {
+      if (!Number.isSafeInteger(result.totalOutputs) || result.totalOutputs < 0 ||
+          (expectedTotal !== undefined && result.totalOutputs !== expectedTotal)) throw new Error('CDN advertisement inventory changed during startup')
+      expectedTotal = result.totalOutputs
+    }
+    for (const output of result.outputs) {
+      if (!output.outpoint || seen.has(output.outpoint)) throw new Error('CDN advertisement inventory repeated an outpoint')
+      seen.add(output.outpoint)
+      const encodedId = output.tags?.find(t => t.startsWith('object_identifier_'))?.substring('object_identifier_'.length)
+      const ad = readAdvertisement(output.tags)
+      if (!ad || !encodedId || !/^(?:[a-f0-9]{2})+$/i.test(encodedId)) continue
+      const objectIdentifier = Buffer.from(encodedId, 'hex').toString('utf8')
+      if (Buffer.from(objectIdentifier, 'utf8').toString('hex') !== encodedId.toLowerCase()) continue
+      rememberAdvertisementMime(objectIdentifier, ad.mimeType, ad.expiryTime, ad.size)
+    }
+    count += result.outputs.length
+    if (Date.now() >= deadline) throw new Error('CDN advertisement inventory exceeded its startup deadline')
+    if (result.outputs.length < 500) {
+      if (expectedTotal !== undefined && count !== expectedTotal) throw new Error('Incomplete CDN advertisement inventory')
+      return { pages: page + 1, outputs: count, cachedFiles: mimeTypeCache.size }
+    }
+  }
+  throw new Error('CDN advertisement inventory exceeded 50000 outputs; refusing a truncated cache')
+}
+
+async function lookupMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
   try {
     const wallet = await getWallet()
     const { outputs } = await wallet.listOutputs({
       basket: 'uhrp advertisements',
       tags: [`object_identifier_${Utils.toHex(Utils.toArray(objectIdentifier, 'utf8'))}`],
-      tagQueryMode: 'all',
-      includeTags: true,
-      limit: 50
+      tagQueryMode: 'all', includeTags: true, limit: 50
     })
-
-    let mimeType: string | null = null
-    let maxExpiry = 0
-
-    // Find the advertisement with the latest expiry time (most recent)
+    let selected: ReturnType<typeof readAdvertisement>
     for (const output of outputs) {
-      if (!output.tags) continue
-
-      const contentTypeTag = output.tags.find(t => t.startsWith('content_type_'))
-      const expiryTag = output.tags.find(t => t.startsWith('expiry_time_'))
-      
-      if (contentTypeTag && expiryTag) {
-        const expiryTime = parseInt(expiryTag.substring('expiry_time_'.length), 10) || 0
-        
-        // Only consider non-expired advertisements
-        if (expiryTime > Date.now() / 1000 && expiryTime > maxExpiry) {
-          maxExpiry = expiryTime
-          mimeType = contentTypeTag.substring('content_type_'.length)
-        }
-      }
+      const ad = readAdvertisement(output.tags)
+      if (ad && (!selected || ad.expiryTime > selected.expiryTime)) selected = ad
     }
-
-    // Cache positive results; a later request can discover a new advertisement.
-    if (mimeType) {
-      mimeTypeCache.set(cacheKey, mimeType)
-      cacheTimestamps.set(cacheKey, Date.now())
-    }
-
-    return mimeType
+    // A concurrent upload/renewal can have published newer valid metadata after
+    // this read began. An older empty view must not discard that entry.
+    if (!selected) return cachedEntry(objectIdentifier)?.mimeType || null
+    rememberAdvertisementMime(objectIdentifier, selected.mimeType, selected.expiryTime, selected.size)
+    return cachedEntry(objectIdentifier)?.mimeType || null
   } catch (error) {
     console.error('Error fetching MIME type from advertisement:', error)
-    return null
+    return cachedEntry(objectIdentifier)?.mimeType || null
   }
 }
 
 function getMimeTypeFromAdvertisement(objectIdentifier: string): Promise<string | null> {
-  const cachedMimeType = mimeTypeCache.get(objectIdentifier)
-  const cacheTime = cacheTimestamps.get(objectIdentifier)
-  if (cachedMimeType && cacheTime && (Date.now() - cacheTime) < CACHE_TTL) {
-    return Promise.resolve(cachedMimeType)
-  }
+  const cached = cachedEntry(objectIdentifier)
+  if (cached && Date.now() - cached.cachedAt < CACHE_TTL) return Promise.resolve(cached.mimeType)
   // Keep one shared deadline result until the underlying RPC actually settles.
   // A hung provider therefore cannot grow unbounded RPCs, timers or listeners.
   const pending = pendingMimeLookups.get(objectIdentifier)
-  if (pending) return pending
-  if (pendingMimeLookups.size >= MAX_PENDING_MIME_LOOKUPS) return Promise.resolve(null)
+  if (pending) return pending.then(() => cachedEntry(objectIdentifier)?.mimeType || null)
+  if (pendingMimeLookups.size >= MAX_PENDING_MIME_LOOKUPS) return Promise.resolve(cached?.mimeType || null)
   let finish!: (mimeType: string | null) => void
   const result = new Promise<string | null>(resolve => { finish = resolve })
-  const deadline = setTimeout(() => finish(null), MIME_LOOKUP_BUDGET_MS)
+  const deadline = setTimeout(() => finish(cachedEntry(objectIdentifier)?.mimeType || null), MIME_LOOKUP_BUDGET_MS)
   pendingMimeLookups.set(objectIdentifier, result)
   void lookupMimeTypeFromAdvertisement(objectIdentifier).then(finish).finally(() => {
     clearTimeout(deadline)
@@ -208,9 +225,8 @@ export const cdnMimeTypeMiddleware = async (req: Request, res: Response, next: N
     return next()
   }
 
-  const cdnRoot = path.resolve(__dirname, '../../public/cdn')
-  const filePath = path.resolve(cdnRoot, objectIdentifier)
-  if (path.dirname(filePath) !== cdnRoot || objectIdentifier !== path.basename(objectIdentifier) || objectIdentifier.includes('\\')) {
+  const filePath = objectPath(objectIdentifier)
+  if (!filePath) {
     res.status(400).end('Invalid CDN object path')
     return
   }
@@ -218,6 +234,10 @@ export const cdnMimeTypeMiddleware = async (req: Request, res: Response, next: N
   // Check if file exists
   if (!fs.existsSync(filePath)) {
     return next()
+  }
+  if (!fileIdentity(objectIdentifier)) {
+    res.status(400).end('Invalid CDN object file')
+    return
   }
 
   try {

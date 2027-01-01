@@ -9,7 +9,7 @@ import { getWallet } from './utils/walletSingleton'
 import routes from './routes'
 import getPriceForFile from './utils/getPriceForFile'
 import { getMetadata } from './utils/getMetadata'
-import { cdnMimeTypeMiddleware } from './utils/mimeTypeMiddleware'
+import { cdnMimeTypeMiddleware, primeAdvertisementMimeCache } from './utils/mimeTypeMiddleware'
 import { isAuthMiddlewarePath, isPaymentMiddlewarePath } from './utils/requestBoundary'
 import { gracefulHttpShutdown } from './utils/gracefulHttpShutdown'
 import path from 'path'
@@ -92,6 +92,9 @@ preAuthRoutes.filter(route => !(route as any).unsecured).forEach((route) => {
   // Auth is enforced from here forward
   ; (async () => {
     const wallet = await getWallet()
+    // Correct MIME types for existing extensionless JS/CSS and other objects
+    // must survive a slow per-request metadata provider, including a cold start.
+    console.log('CDN advertisement inventory ready', await primeAdvertisementMimeCache(wallet))
     const authMiddleware = createAuthMiddleware({
       wallet
     })

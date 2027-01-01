@@ -1,5 +1,6 @@
 import { PushDrop, PrivateKey, Transaction, StorageUtils, Utils, AtomicBEEF, SHIPBroadcaster } from "@bsv/sdk"
 import { getWallet } from "./walletSingleton"
+import { rememberAdvertisementMime } from './mimeTypeMiddleware'
 
 const SERVER_PRIVATE_KEY = process.env.SERVER_PRIVATE_KEY as string
 const BSV_NETWORK = process.env.BSV_NETWORK as 'mainnet' | 'testnet'
@@ -91,7 +92,9 @@ export default async function createUHRPAdvertisement({
   const broadcaster = new SHIPBroadcaster(['tm_uhrp'], {
     networkPreset: BSV_NETWORK
   })
-  await broadcaster.broadcast(transaction)
+  const broadcast = await broadcaster.broadcast(transaction)
+  if (broadcast.status !== 'success') throw new Error('UHRP advertisement was not accepted by a broadcaster')
+  rememberAdvertisementMime(objectIdentifier, contentType || 'application/octet-stream', expiryTimeSeconds, contentLength)
 
   return {
     txid

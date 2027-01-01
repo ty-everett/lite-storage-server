@@ -45,16 +45,18 @@ function load (getWallet) {
       mod.filename = filename
       mod.paths = module.paths
       mod._compile(js, filename)
-      return mod.exports.cdnMimeTypeMiddleware
+      return mod.exports
     }
     delete require.cache[filename]
-    return require(filename).cdnMimeTypeMiddleware
+    return require(filename)
   } finally { Module._load = original }
 }
 
-async function withServer (getWallet, task) {
+async function withServer (getWallet, task, prepare) {
   const app = express()
-  app.use(load(getWallet))
+  const module = load(getWallet)
+  if (prepare) await prepare(module)
+  app.use(module.cdnMimeTypeMiddleware)
   app.use((_req, res) => res.sendStatus(404))
   const server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))
@@ -145,12 +147,106 @@ async function main () {
   })
 
   let sent = 0
-  const disconnected = load(async () => ({ listOutputs: async () => ({ outputs: [] }) }))
+  const disconnected = load(async () => ({ listOutputs: async () => ({ outputs: [] }) })).cdnMimeTypeMiddleware
   await disconnected({ path: `/cdn/${object}`, destroyed: true }, {
     setHeader: () => { throw new Error('disconnected response must not be modified') },
     sendFile: () => { sent++ }
   }, () => { throw new Error('existing object should not fall through') })
   assert.equal(sent, 0)
+
+  // A real cold start primes extensionless files from the original ads, so a
+  // later wallet stall never turns executable assets into guessed plain text.
+  const formats = [
+    ['scriptAsset', 'export const value = 1', 'application/javascript'],
+    ['styleAsset', 'body { color: red }', 'text/css'],
+    ['htmlAsset', '<!doctype html><html>hello</html>', 'text/html'],
+    ['binaryAsset', bytes, 'application/x-original-binary']
+  ]
+  const expiry = Math.floor(Date.now() / 1000) + 7200
+  const advertisements = formats.map(([name, content, type], n) => {
+    fs.writeFileSync(path.join(root, name), content)
+    return { outpoint: `${n}.0`, tags: [
+      `object_identifier_${Buffer.from(name).toString('hex')}`, `content_type_${type}`,
+      `expiry_time_${expiry}`, `size_${Buffer.byteLength(content)}`
+    ] }
+  })
+  let startupCalls = 0
+  const normalDate = Date.now
+  try {
+    await withServer(async () => ({ listOutputs: () => new Promise(() => {}) }), async base => {
+      assert.equal((await read(base, 'scriptAsset')).response.headers.get('content-type').split(';')[0], 'application/javascript')
+      Date.now = () => normalDate() + 6 * 60 * 1000
+      for (const [name, content, type] of formats) {
+        const result = await read(base, name)
+        assert.equal(result.response.headers.get('content-type').split(';')[0], type)
+        assert.equal(digest(result.body), digest(Buffer.from(content)))
+      }
+      fs.writeFileSync(path.join(root, 'scriptAsset'), 'replaced bytes')
+      const replacement = await read(base, 'scriptAsset')
+      assert.match(replacement.response.headers.get('content-type'), /^text\/plain/)
+      Date.now = () => (expiry + 1) * 1000
+      const expired = await read(base, 'styleAsset')
+      assert.match(expired.response.headers.get('content-type'), /^text\/plain/)
+    }, async module => {
+      const report = await module.primeAdvertisementMimeCache({ listOutputs: async args => {
+        startupCalls++
+        assert.equal(args.limit, 500)
+        assert.equal(args.offset, 0)
+        return { outputs: advertisements }
+      } })
+      assert.deepEqual(report, { pages: 1, outputs: 4, cachedFiles: 4 })
+    })
+  } finally { Date.now = normalDate }
+  assert.equal(startupCalls, 1)
+
+  const earlierLookup = deferred()
+  let cacheModule
+  await withServer(async () => ({ listOutputs: () => earlierLookup.promise }), async base => {
+    const reading = read(base, 'scriptAsset')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    cacheModule.rememberAdvertisementMime('scriptAsset', 'application/javascript', expiry + 100, Buffer.byteLength('replaced bytes'))
+    earlierLookup.resolve({ outputs: [] })
+    assert.match((await reading).response.headers.get('content-type'), /^application\/javascript/)
+    assert.match((await read(base, 'scriptAsset')).response.headers.get('content-type'), /^application\/javascript/)
+  }, module => { cacheModule = module })
+
+  const inventory = load(async () => ({}))
+  const future = Math.floor(Date.now() / 1000) + 3600
+  const encoded = Buffer.from('styleAsset').toString('hex')
+  const inventoryRows = Array.from({ length: 501 }, (_, n) => ({ outpoint: `${n}.0`, tags: n === 500 ? [
+    `object_identifier_${encoded}`, 'content_type_text/css', `expiry_time_${future}`, `size_${Buffer.byteLength(formats[1][1])}`
+  ] : [] }))
+  const offsets = []
+  const report = await inventory.primeAdvertisementMimeCache({ listOutputs: async ({ offset, limit }) => {
+    offsets.push(offset)
+    return { outputs: inventoryRows.slice(offset, offset + limit) }
+  } })
+  assert.deepEqual(offsets, [0, 500])
+  assert.deepEqual(report, { pages: 2, outputs: 501, cachedFiles: 1 })
+  await assert.rejects(inventory.primeAdvertisementMimeCache({ listOutputs: async () => ({ outputs: [], totalOutputs: 1 }) }), /Incomplete CDN/)
+  await assert.rejects(inventory.primeAdvertisementMimeCache({ listOutputs: async () => ({ outputs: [], totalOutputs: -1 }) }), /changed during startup/)
+  const timeBefore = Date.now
+  try {
+    const started = timeBefore()
+    await assert.rejects(inventory.primeAdvertisementMimeCache({ listOutputs: async () => {
+      Date.now = () => started + 31000
+      return { outputs: [] }
+    } }), /startup deadline/)
+  } finally { Date.now = timeBefore }
+
+  fs.symlinkSync(path.join(root, object), path.join(root, 'linkedAsset'))
+  await withServer(async () => { throw new Error('invalid file must not query wallet') }, async base => {
+    const symlink = await read(base, 'linkedAsset')
+    assert.equal(symlink.response.status, 400)
+  })
+  const repeated = Array.from({ length: 500 }, (_, n) => ({ outpoint: `duplicate-${n}.0`, tags: [] }))
+  await assert.rejects(inventory.primeAdvertisementMimeCache({ listOutputs: async () => ({ outputs: repeated }) }), /repeated an outpoint/)
+  let pageCalls = 0
+  await assert.rejects(inventory.primeAdvertisementMimeCache({ listOutputs: async () => {
+    const page = pageCalls++
+    return { outputs: Array.from({ length: 500 }, (_, n) => ({ outpoint: `${page * 500 + n}.0`, tags: [] })) }
+  } }), /exceeded 50000 outputs/)
+  assert.equal(pageCalls, 100, 'large inventories fail explicitly rather than silently truncating')
   console.log('CDN stored-byte availability, coalescing, concurrency, late metadata, HEAD/Range and read-boundary checks passed')
 }
 

@@ -84,6 +84,7 @@ async function testMime () {
   const fakeFs = {
     ...fs,
     existsSync: () => true,
+    lstatSync: () => ({ isFile: () => true, isSymbolicLink: () => false, dev: 1, ino: 42, size: content.length, mtimeMs: 1, ctimeMs: 1 }),
     readFileSync: () => { throw new Error('whole-object reads are forbidden') },
     openSync: () => { opened++; offset = 0; return 42 },
     readSync: (fd, target, start, length) => {

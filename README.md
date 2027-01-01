@@ -110,21 +110,30 @@ placed in `public/cdn` will be accessible at
 
 ### Reading stored CDN objects during a metadata outage
 
-Public `/cdn/<objectId>` reads do not require authentication or a payment. A
-cached advertisement Content-Type is preferred. On a cache miss, the server
-waits at most 200 ms for wallet initialization and advertisement lookup, then
-uses the existing bounded 512-byte file sniffing fallback. The stored bytes,
-HEAD and Range behavior are unchanged. A slow successful lookup can supply
-the advertised type on the next request. During an outage an ambiguous format
-may be served as `text/plain` or `application/octet-stream` until metadata is
-available; the fallback is not cached as advertisement metadata.
+Public `/cdn/<objectId>` reads do not require authentication or a payment.
+Before listening, the server primes its existing in-memory MIME cache from the
+wallet's unspent UHRP advertisements. Inventory uses 500-output pages, at most
+100 pages and a 30-second total deadline; repeated pages or exceeding either
+bound fail startup explicitly, rather than serving a truncated catalog. Only
+unexpired metadata for a matching local regular file is cached. Successful
+uploads and renewals update the same cache, and renewal preserves the original
+MIME, name and size tags.
+
+A cached type is refreshed after five minutes. Each read waits at most 200 ms
+for that refresh, then retains an unexpired type bound to the unchanged local
+file. This preserves extensionless JavaScript, CSS and other non-sniffable
+formats during a slow metadata provider. Once an advertisement expires, the
+file changes, or no valid metadata exists, the existing 512-byte content-sniffing
+fallback applies. An ambiguous format may then be served as `text/plain` or
+`application/octet-stream`; the fallback is not cached as an advertisement.
+Stored bytes, HEAD and Range behavior are unchanged.
 
 Readers of the same object share one lookup. At most 32 underlying metadata
-lookups may remain pending; after that, other reads use local fallback
-immediately. An RPC that has not settled retains its slot because the wallet
-API has no cancellation contract. This bounds pending work without pretending
-a timeout cancelled the provider operation. Upload, renewal, advertisement
-expiry selection, authentication and retention rules are unchanged.
+lookups may remain pending; after that, other reads use valid cached metadata
+or local fallback immediately. An RPC that has not settled retains its slot
+because the wallet API has no cancellation contract. This bounds pending work
+without pretending a timeout cancelled the provider operation. Upload pricing,
+authentication, file writes and retention rules are unchanged.
 
 `npm run test:security` includes a real loopback HTTP test with stored fixture
 bytes and deliberately stalled wallet initialization/lookup. It also checks
