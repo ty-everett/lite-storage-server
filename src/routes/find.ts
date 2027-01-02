@@ -45,7 +45,7 @@ const findHandler = async (req: FindRequest, res: Response<FindResponse>) => {
         }
 
         const { uhrpUrl } = req.query
-        const { limit, offset } = req.body
+        const { limit, offset } = req.body ?? {}
         if (!uhrpUrl) {
             return res.status(400).json({
                 status: 'error',

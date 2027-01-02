@@ -1,7 +1,7 @@
 import { Request, Response } from 'express'
-import crypto from 'crypto'
-import { Utils } from '@bsv/sdk'
-import getPriceForFile from '../utils/getPriceForFile'
+import { newObjectID } from '../utils/uploadBoundary'
+import type { PaymentReceipt } from '@bsv/payment-express-middleware'
+import { validSize, validMinutes } from '../utils/getPriceForFile'
 import getUploadURL from '../utils/getUploadURL'
 
 const MIN_HOSTING_MINUTES = process.env.MIN_HOSTING_MINUTES
@@ -11,6 +11,7 @@ interface UploadRequest extends Request {
     fileSize: number
     retentionPeriod: number
   }
+  payment?: PaymentReceipt
   auth: {
     identityKey: string
   }
@@ -35,13 +36,13 @@ export async function uploadHandler(req: UploadRequest, res: Response<UploadResp
         description: 'Missing authfetch identityKey.'
       })
     }
-    const { fileSize, retentionPeriod } = req.body
+    const { fileSize, retentionPeriod } = req.body ?? {}
 
-    if (!fileSize || !Number.isInteger(fileSize) || fileSize <= 0) {
+    if (!validSize(fileSize)) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_INVALID_SIZE',
-        description: 'The file size must be a positive integer.'
+        description: 'The file size must be a positive integer of at most 2 GiB.'
       })
     }
     if (!retentionPeriod) {
@@ -51,25 +52,20 @@ export async function uploadHandler(req: UploadRequest, res: Response<UploadResp
         description: 'You must specify the number of minutes to host the file.'
       })
     }
-    const minHostingMinutes = Number(MIN_HOSTING_MINUTES) || 0
-    if (retentionPeriod < minHostingMinutes) {
+    const minHostingMinutes = Math.max(1, Number(MIN_HOSTING_MINUTES) || 1)
+    if (!validMinutes(retentionPeriod)) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_INVALID_RETENTION_PERIOD',
-        description: `The retention period must be >= ${minHostingMinutes} minutes`
+        description: `Provide a whole number of minutes from ${minHostingMinutes} to 69000000.`
       })
     }
 
-    if (fileSize > 11000000000) {
-      return res.status(400).json({
-        status: 'error',
-        code: 'ERR_INVALID_SIZE',
-        description: 'Max supported file size is 11000000000 bytes.'
-      })
+    if (!req.payment?.accepted || !(req.payment.satoshisPaid > 0)) {
+      return res.status(402).json({ status: 'error', code: 'ERR_PAYMENT_REQUIRED' })
     }
-
-    const amount = await getPriceForFile({ fileSize, retentionPeriod })
-    const objectIdentifier = Utils.toBase58(Array.from(crypto.randomBytes(16)))
+    const amount = req.payment.satoshisPaid
+    const objectIdentifier = newObjectID()
 
     const { uploadURL, requiredHeaders } = await getUploadURL({
       size: fileSize,
@@ -77,8 +73,6 @@ export async function uploadHandler(req: UploadRequest, res: Response<UploadResp
       uploaderIdentityKey: req.auth.identityKey,
       expiryTime: (retentionPeriod * 60) + Math.round(Date.now() / 1000)
     })
-    console.log('upload URL', uploadURL)
-    console.log('requiredHeaders', requiredHeaders)
 
     return res.status(200).json({
       status: 'success',

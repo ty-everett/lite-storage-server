@@ -1,13 +1,15 @@
 import { Request, Response } from 'express'
-import getPriceForFile from '../utils/getPriceForFile'
+import type { PaymentReceipt } from '@bsv/payment-express-middleware'
+import { validMinutes } from '../utils/getPriceForFile'
+import type { getMetadata } from '../utils/getMetadata'
 import { getWallet } from '../utils/walletSingleton'
-import { PushDrop, SHIPBroadcaster, StorageUtils, TopicBroadcaster, Transaction, UnlockingScript, Utils } from '@bsv/sdk'
-import { getMetadata } from '../utils/getMetadata'
+import { PushDrop, SHIPBroadcaster, Transaction, Utils } from '@bsv/sdk'
 import { rememberAdvertisementMime } from '../utils/mimeTypeMiddleware'
 
 const BSV_NETWORK = process.env.BSV_NETWORK as 'mainnet' | 'testnet'
 
 interface RenewRequest extends Request {
+  payment?: PaymentReceipt
   auth: {
     identityKey: string
   }
@@ -29,16 +31,8 @@ interface RenewResponse {
 }
 
 const renewHandler = async (req: RenewRequest, res: Response<RenewResponse>) => {
-  if (!req.auth.identityKey || req.auth.identityKey === 'unknown') {
-      return res.status(400).json({
-        status: 'error',
-        code: 'ERR_MISSING_IDENTITY_KEY',
-        description: 'Missing authfetch identityKey.'
-      })
-    }
   try {
-    const { identityKey } = req.auth
-    if (!identityKey) {
+    if (!req.auth.identityKey || req.auth.identityKey === 'unknown') {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_MISSING_IDENTITY_KEY',
@@ -46,90 +40,31 @@ const renewHandler = async (req: RenewRequest, res: Response<RenewResponse>) => 
       })
     }
 
-    const { uhrpUrl, additionalMinutes, limit, offset } = req.body
-    if (!uhrpUrl || !additionalMinutes) {
+    const { uhrpUrl, additionalMinutes } = req.body ?? {}
+    if (typeof uhrpUrl !== 'string' || !uhrpUrl || !additionalMinutes) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_MISSING_FIELDS',
         description: 'Missing objectIdentifier or additionalMinutes.'
       })
     }
-    if (additionalMinutes <= 0) {
+    if (!validMinutes(additionalMinutes, 1)) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_INVALID_TIME',
         description: 'Additional Minutes must be a positive integer'
       })
     }
-    const {
-      objectIdentifier,
-      size,
-      expiryTime: prevExpiryTime
-    } = await getMetadata(uhrpUrl, identityKey, limit, offset)
-
-    // Convert to MS to create an ISO string
+    const renewal: Awaited<ReturnType<typeof getMetadata>> | undefined = res.locals.renewal
+    if (!req.payment?.accepted || !(req.payment.satoshisPaid > 0) || !renewal?.proof) {
+      return res.status(402).json({ status: 'error', code: 'ERR_PAYMENT_REQUIRED' })
+    }
+    const { objectIdentifier, expiryTime: prevExpiryTime, out: prevAdvertisement } = renewal
+    const { BEEF, fields: prevFields } = renewal.proof
     const newExpiryTimeSeconds = prevExpiryTime + (additionalMinutes * 60)
+    const amount = req.payment.satoshisPaid
 
-    const fileSizeNum = parseInt(size, 10) || 0
-    let amount = 0
-    if (fileSizeNum > 0) {
-      amount = await getPriceForFile({
-        fileSize: fileSizeNum,
-        retentionPeriod: additionalMinutes
-      })
-    }
-
-    // TODO handle edge case with multiple outputs
-    // Redeeming old advertisement token and replacing it with the new ones
     const wallet = await getWallet()
-    const { outputs, BEEF, } = await wallet.listOutputs({
-      basket: 'uhrp advertisements',
-      tags: [`uhrp_url_${Utils.toHex(Utils.toArray(uhrpUrl, 'utf8'))}`, `object_identifier_${Utils.toHex(Utils.toArray(objectIdentifier, 'utf8'))}`],
-      tagQueryMode: 'all',
-      includeTags: true,
-      include: 'entire transactions',
-      limit: limit !== undefined ? limit : 200,
-      offset: offset !== undefined ? offset : 0
-    })
-
-    if (!outputs || outputs.length === 0) {
-      return res.status(404).json({
-        status: 'error',
-        code: 'ERR_OLD_ADVERTISEMENT_NOT_FOUND',
-        description: `Couldn't find old advertisement output for ${uhrpUrl}`
-      })
-    }
-
-    // Finding the maxpiry file with the same url
-    let prevAdvertisement
-    // Farthest expiration time given in seconds
-    let maxpiry = 0
-    for (const out of outputs) {
-      if (!out.tags) continue
-      const expiryTag = out.tags.find(t => t.startsWith('expiry_time_'))
-      if (!expiryTag) continue
-
-      const expiryNum = parseInt(expiryTag.substring('expiry_time_'.length), 10) || 0
-
-      if (expiryNum > maxpiry) {
-        maxpiry = expiryNum
-        prevAdvertisement = out
-      }
-    }
-
-    if (!prevAdvertisement || !BEEF) {
-      return res.status(404).json({
-        status: 'error',
-        code: 'ERR_OLD_ADVERTISEMENT_NOT_FOUND',
-        description: `Couldn't find old advertisement output for ${uhrpUrl}`
-      })
-    }
-
-    const [prevTxid, outputIndex] = prevAdvertisement.outpoint.split('.')
-    const parsedTx = Transaction.fromBEEF(BEEF, prevTxid)
-    const prevLockingScript = parsedTx.outputs[Number(outputIndex)].lockingScript
-    const { fields: prevFields } = PushDrop.decode(prevLockingScript)
-
     // Building the new action's locking script
     const fields: number[][] = [
       prevFields[0],

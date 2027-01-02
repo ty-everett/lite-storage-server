@@ -11,21 +11,24 @@
   "author": "Ty Everett",
   "license": "SEE LICENSE IN LICENSE.txt",
   "dependencies": {
-    "@bsv/auth-express-middleware": "2.2.3",
-    "@bsv/payment-express-middleware": "2.1.6",
-    "@bsv/sdk": "2.6.0",
-    "@bsv/wallet-toolbox-client": "2.13.0",
+    "@bsv/auth-express-middleware": "2.4.0",
+    "@bsv/payment-express-middleware": "2.3.0",
+    "@bsv/sdk": "4.6.0",
+    "@bsv/wallet-toolbox": "3.2.1",
+    "@bsv/wallet-toolbox-client": "3.2.1",
     "axios": "1.23.0",
     "body-parser": "1.20.9",
     "dotenv": "16.6.1",
-    "express": "4.22.3"
+    "express": "4.22.3",
+    "knex": "3.3.0",
+    "mysql2": "3.27.0"
   },
   "scripts": {
     "start": "ts-node src/index.ts",
     "dev": "nodemon --watch .env --watch src --exec \"node --inspect=0.0.0.0 -r ts-node/register src/index.ts\"",
     "build": "tsc",
     "test": "jest",
-    "test:security": "npm run build && node scripts/test-upload-boundary.js && node scripts/test-cdn-storage.js && node scripts/test-graceful-shutdown.js && node scripts/test-read-path.js && node scripts/test-cdn-read-availability.js && node scripts/test-advertisement-mime-write-through.js",
+    "test:security": "npm run build && node scripts/test-upload-boundary.js && node scripts/test-cdn-storage.js && node scripts/test-graceful-shutdown.js && node scripts/test-read-path.js && node scripts/test-cdn-read-availability.js && node scripts/test-advertisement-mime-write-through.js && node scripts/test-sdk2-continuity.js && node scripts/test-sdk4-client.js",
     "test:watch": "jest --watch",
     "lint": "standard --fix ."
   },

@@ -42,7 +42,7 @@ const listHandler = async (req: ListRequest, res: Response<ListResponse>) => {
 
     const wallet = await getWallet()
 
-    const { limit = 200, offset = 0 } = req.body
+    const { limit = 200, offset = 0 } = req.body ?? {}
 
     const { outputs } = await wallet.listOutputs({
       basket: 'uhrp advertisements',

@@ -21,8 +21,21 @@ jobs:
         with:
           node-version: 24.22.1
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run test:security
+      - name: Exercise shared protocol state on isolated MySQL
+        shell: bash
+        run: |
+          export UHRP_MYSQL_FIXTURE
+          UHRP_MYSQL_FIXTURE=$(mktemp -d "$RUNNER_TEMP/uhrp-mysql.XXXXXXXX")
+          socket="$UHRP_MYSQL_FIXTURE/mysql.sock"
+          args=(--no-defaults --datadir="$UHRP_MYSQL_FIXTURE/data" --secure-file-priv=NULL)
+          mysqld "${args[@]}" --initialize-insecure
+          mysqld "${args[@]}" --socket="$socket" --pid-file="$UHRP_MYSQL_FIXTURE/mysql.pid" \
+            --skip-networking --mysqlx=OFF --skip-log-bin --daemonize \
+            --log-error="$UHRP_MYSQL_FIXTURE/mysql.log" || { cat "$UHRP_MYSQL_FIXTURE/mysql.log"; exit 1; }
+          trap 'mysqladmin --no-defaults --protocol=socket --socket="$socket" -uroot shutdown' EXIT
+          node scripts/test-mysql-state.js
       - run: npm audit --omit=dev --audit-level=high
       - name: Build and check the production runtime
         run: |
@@ -30,7 +43,9 @@ jobs:
           docker run --rm --network none --entrypoint node "uhrp-security-ci:$GITHUB_SHA" -e '
             const assert = require("node:assert/strict");
             const fs = require("node:fs");
-            require("@bsv/sdk");
+            require("./out/app");
+            const { openProtocolState } = require("./out/utils/protocolState");
+            assert.rejects(openProtocolState(), /Incomplete shared protocol database/);
             assert.equal(process.getuid(), 10001);
             assert.equal(fs.existsSync("/usr/local/bin/npm"), false);
             assert.equal(fs.existsSync("/usr/local/lib/node_modules/npm"), false);
