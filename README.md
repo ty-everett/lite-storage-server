@@ -8,7 +8,7 @@ authentication are handled with the BSV SDK and payment middleware.
 
 ## How it works
 
-- Requests are logged and routed through Express with CORS enabled and static
+- Requests are routed through Express with CORS enabled and static
   files served from the `public` directory
 - Auth and payment middleware calculate the price for uploads and renewals and
   attach UHRP advertisements to the blockchain
@@ -31,6 +31,47 @@ Create a `.env` file (see `.env.example`) with the following values:
 | `BSV_NETWORK` | `mainnet` or `testnet` |
 | `PRICE_PER_GB_MO` | USD price per GB-month used for quoting storage |
 | `MIN_HOSTING_MINUTES` | Minimum retention period for uploaded files |
+| `NODE_ENV` | Set to `production` on deployed hosts |
+| `UHRP_DB_HOST`, `UHRP_DB_PORT`, `UHRP_DB_NAME` | Shared MySQL endpoint, port and dedicated protocol database |
+| `UHRP_DB_USER`, `UHRP_DB_PASSWORD`, `UHRP_DB_CA` | Restricted runtime user, password and raw PEM CA for verified TLS |
+
+### Before serving traffic
+
+Apply [001-protocol-state.sql](migrations/001-protocol-state.sql) to a dedicated
+MySQL database before starting the service. Use a separate migration user.
+Grant the runtime user SELECT and INSERT on all four tables, DELETE on
+`auth_sessions`, `auth_message_nonces` and `storage_price_quotes`, and UPDATE
+only on `auth_sessions`. The app checks the schema before listening. It never
+creates tables or moves wallet data. All replicas need the same database,
+wallet identity, storage provider, pricing configuration and CDN contents.
+Only a single-process local development server can omit all six database
+settings. Partial configuration fails startup.
+
+Keep the old pool available during a cutover. Drain its in-flight payments and
+sessions before switching authenticated traffic. A process-local server and a
+shared-state server cannot honor each other's pending challenges. Keep the
+new protocol database intact during rollback, including all payment claims.
+Verify existing CDN reads, a new authenticated session and synthetic
+upload/renewal on the target pool before routing customers to it.
+
+### SDK upload and renewal
+
+`POST /quote` accepts up to 4 KiB of uncompressed JSON, e.g.
+`{"fileSize":1024,"retentionPeriod":1440}`. This is a public estimate, with no
+account lookup or write. File size must be a positive integer up to 2 GiB and
+retention must be a positive integer from the configured minimum through
+69,000,000 minutes. A 30-second rate cache coalesces provider calls. If the
+provider fails, the existing fallback is 30 USD per BSV.
+
+`/upload` and `/renew` require authenticated requests. The signed 402 response
+sets the price for ten minutes, even when the paid request reaches another
+replica. Each challenge is single-use and tied to the uploader, operation,
+size, minutes and, for renewal, the original advertisement output. Both header
+and multipart payments are supported. If a payment has already been sent and
+the response is lost or reports an expired or mismatched quote, reconcile the
+original transaction and check the upload list before making another payment.
+A signed PUT link keeps its existing format. `/find` and `/list` require the
+uploader's authenticated identity.
 
 ## Getting started on Debian
 
@@ -48,7 +89,7 @@ on a DigitalOcean droplet) for production use.
 
    ```bash
    apt update && apt install -y curl git
-   curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+   curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
    apt install -y nodejs
    npm install -g pm2
    ```
@@ -57,16 +98,16 @@ on a DigitalOcean droplet) for production use.
 
    ```bash
    git clone https://github.com/ty-everett/lite-storage-server.git
-   cd uhrp-storage-server
+   cd lite-storage-server
    cp .env.example .env    # then edit .env with your settings
-   npm install
-   npm run build
+   npm ci --ignore-scripts
+   npm run test:security
    ```
 
 4. **Run the server with PM2**:
 
    ```bash
-   pm2 start out/src/index.js --name uhrp-lite
+   NODE_ENV=production pm2 start out/index.js --name uhrp-lite
    pm2 save
    pm2 startup   # follow the printed instructions
    ```
@@ -132,18 +173,21 @@ Readers of the same object share one lookup. At most 32 underlying metadata
 lookups may remain pending; after that, other reads use valid cached metadata
 or local fallback immediately. An RPC that has not settled retains its slot
 because the wallet API has no cancellation contract. This bounds pending work
-without pretending a timeout cancelled the provider operation. Upload pricing,
-authentication, file writes and retention rules are unchanged.
+without pretending a timeout cancelled the provider operation.
 
 `npm run test:security` includes a real loopback HTTP test with stored fixture
 bytes and deliberately stalled wallet initialization/lookup. It also checks
 concurrency bounds, late metadata, HEAD, Range, missing files and path
-confinement. No real wallet or payment is used.
+confinement. It verifies a frozen SDK 2.6 signed fixture and exercises SDK 4
+across two replicas, including an exchange-rate change between challenge and
+payment. CI repeats the SDK 4 test on a disposable MySQL server with separate
+connection pools and production-equivalent privileges. All payment and
+storage activity uses synthetic fixtures.
 
 Install dependencies and start the server in watch mode:
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npm run dev
 ```
 

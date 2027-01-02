@@ -21,8 +21,28 @@ jobs:
         with:
           node-version: 24.22.1
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run test:security
+      - name: Exercise shared protocol state on isolated MySQL
+        shell: bash
+        run: |
+          export UHRP_MYSQL_FIXTURE
+          UHRP_MYSQL_FIXTURE=$(mktemp -d "$RUNNER_TEMP/uhrp-mysql.XXXXXXXX")
+          image=mysql@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
+          fixture=(docker run --network none --user "$(id -u):$(id -g)" --volume "$UHRP_MYSQL_FIXTURE:/fixture" --entrypoint mysqld)
+          args=(--no-defaults --datadir=/fixture/data --secure-file-priv=NULL)
+          "${fixture[@]}" --rm "$image" "${args[@]}" --initialize-insecure
+          container=$("${fixture[@]}" --detach "$image" "${args[@]}" --socket=/fixture/mysql.sock --pid-file=/fixture/mysql.pid \
+            --skip-networking --mysqlx=OFF --skip-log-bin)
+          trap 'docker rm --force "$container" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$container" mysqladmin --no-defaults --socket=/fixture/mysql.sock -uroot ping --silent; then
+              break
+            fi
+            if [[ "$attempt" == 30 ]]; then docker logs "$container"; exit 1; fi
+            sleep 1
+          done
+          node scripts/test-mysql-state.js
       - run: npm audit --omit=dev --audit-level=high
       - name: Build and check the production runtime
         run: |
@@ -30,7 +50,9 @@ jobs:
           docker run --rm --network none --entrypoint node "uhrp-security-ci:$GITHUB_SHA" -e '
             const assert = require("node:assert/strict");
             const fs = require("node:fs");
-            require("@bsv/sdk");
+            require("./out/app");
+            const { openProtocolState } = require("./out/utils/protocolState");
+            assert.rejects(openProtocolState(), /Incomplete shared protocol database/);
             assert.equal(process.getuid(), 10001);
             assert.equal(fs.existsSync("/usr/local/bin/npm"), false);
             assert.equal(fs.existsSync("/usr/local/lib/node_modules/npm"), false);

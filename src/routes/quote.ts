@@ -1,5 +1,5 @@
 import { Request, Response } from 'express'
-import getPriceForFile from '../utils/getPriceForFile'
+import getPriceForFile, { validMinutes, validSize } from '../utils/getPriceForFile'
 
 const {
   MIN_HOSTING_MINUTES
@@ -24,7 +24,7 @@ const quoteHandler = async (req: QuoteRequest, res: Response<QuoteResponse>) => 
     const {
       fileSize,
       retentionPeriod
-    } = req.body
+    } = req.body ?? {}
 
     // Handle missing fields
     if (!fileSize) {
@@ -45,40 +45,27 @@ const quoteHandler = async (req: QuoteRequest, res: Response<QuoteResponse>) => 
     }
 
     // File size must be a positive integer
-    if (!Number.isInteger(Number(fileSize)) || fileSize <= 0) {
+    if (!validSize(fileSize)) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_INVALID_SIZE',
         description:
-          'The file size must be an integer.'
+          'The file size must be a positive integer of at most 2 GiB.'
       })
     }
 
-    const minHostingMinutes = Number(MIN_HOSTING_MINUTES) || 0
-
-    // Retention period must be a positive integer more than the minimum
-    if (!Number.isInteger(Number(retentionPeriod)) || retentionPeriod < minHostingMinutes) {
+    if (!validMinutes(retentionPeriod)) {
       return res.status(400).json({
         status: 'error',
         code: 'ERR_INVALID_RETENTION_PERIOD',
-        description: `The retention period must be an integer and must be more than ${MIN_HOSTING_MINUTES} minutes`
-      })
-    }
-
-    // Retention period must not be more than 69 million minutes
-    if (retentionPeriod > 69000000) {
-      return res.status(400).json({
-        status: 'error',
-        code: 'ERR_INVALID_RETENTION_PERIOD',
-        description: 'The retention period must be less than 69 million minutes (about 130 years)'
+        description: `Provide a whole number of minutes from ${Math.max(1, Number(MIN_HOSTING_MINUTES) || 1)} to 69000000.`
       })
     }
 
     // The quote is generated and returned
     const satPrice = await getPriceForFile({ fileSize, retentionPeriod })
     return res.status(200).json({ quote: satPrice })
-  } catch (e) {
-    console.error(e)
+  } catch {
     return res.status(500).json({
       status: 'error',
       code: 'ERR_INTERNAL',

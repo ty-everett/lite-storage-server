@@ -1,71 +1,48 @@
 import { getWallet } from './walletSingleton'
-import { Utils } from '@bsv/sdk'
+import { PushDrop, Transaction, Utils } from '@bsv/sdk'
 
-
-interface FileMetadata {
-  objectIdentifier: string
-  name: string
-  size: string
-  contentType: string
-  expiryTime: number  // minutes since the Unix epoch
-}
-
-/**
- * Finds the 'objectIdentifier' by scanning the 'uhrp advertisements' basket
- * for a matching `uhrp_url_{uhrpUrl}` tag, then fetches GCS metadata.
- *
- * @param uhrpUrl The UHRP URL
- * @returns {Promise<FileMetadata>} An object containing file info.
- * @throws If no matching advertisement is found or GCS metadata fails.
- */
-export async function getMetadata(uhrpUrl: string, uploaderIdentityKey: string, limit?: number, offset?: number): Promise<FileMetadata> {
+// Select one owned, unexpired advertisement. For renewals fetch and decode
+// its proof before taking payment. Never apply pagination a second time to a
+// narrower query after charging the uploader.
+export async function getMetadata (
+  uhrpUrl: string, uploaderIdentityKey: string, limit = 200, offset = 0, forRenewal = false
+) {
   const wallet = await getWallet()
-  const { outputs } = await wallet.listOutputs({
+  const tags = [
+    `uhrp_url_${Utils.toHex(Utils.toArray(uhrpUrl, 'utf8'))}`,
+    `uploader_identity_key_${uploaderIdentityKey}`
+  ]
+  const { outputs, BEEF } = await wallet.listOutputs({
     basket: 'uhrp advertisements',
-    tags: [`uhrp_url_${Utils.toHex(Utils.toArray(uhrpUrl, 'utf8'))}`, `uploader_identity_key_${uploaderIdentityKey}`],
+    tags,
     tagQueryMode: 'all',
     includeTags: true,
-    limit: limit !== undefined ? limit : 200,
-    offset: offset !== undefined ? offset : 0
+    ...(forRenewal ? { include: 'entire transactions' as const } : {}),
+    limit,
+    offset
   })
 
-  let objectIdentifier, name, contentType, size
-  // Farthest expiration time given in seconds
-  let maxpiry = 0
-  // Finding the identifier for the file with the maxpiry date
+  let latest
   for (const out of outputs) {
-    if (!out.tags) continue
-    const objectIdTag = out.tags.find(t => t.startsWith('object_identifier_'))
-    const expiryTag = out.tags.find(t => t.startsWith('expiry_time_'))
-    const nameTag = out.tags.find(t => t.startsWith('name_'))
-    const sizeTag = out.tags.find(t => t.startsWith('size_'))
-    const contentTypeTag = out.tags.find(t => t.startsWith('content_type_'))
-    if (!objectIdTag || !expiryTag || !nameTag || !sizeTag || !contentTypeTag) continue
+    if (!tags.every(tag => out.tags?.includes(tag))) continue
+    const value = (prefix: string) => out.tags?.find(t => t.startsWith(prefix))?.slice(prefix.length)
+    const id = value('object_identifier_')
+    const expiryTime = Number(value('expiry_time_'))
+    const name = value('name_')
+    const size = value('size_')
+    const contentType = value('content_type_')
+    if (!id || !name || !size || !contentType || !Number.isSafeInteger(expiryTime) ||
+        expiryTime * 1000 <= Date.now() || (latest && expiryTime <= latest.expiryTime)) continue
 
-    const expiryNum = parseInt(expiryTag.substring('expiry_time_'.length), 10) || 0
-
-    if (expiryNum > maxpiry) {
-      maxpiry = expiryNum
-      objectIdentifier = Utils.toUTF8(Utils.toArray(objectIdTag.substring('object_identifier_'.length), 'hex'))
-      name = nameTag
-      size = sizeTag
-      contentType = contentTypeTag
-    }
+    const objectIdentifier = Utils.toUTF8(Utils.toArray(id, 'hex'))
+    if (objectIdentifier) latest = { objectIdentifier, name, size, contentType, expiryTime, out }
   }
-
-  if (!objectIdentifier || !name || !size || !contentType) {
-    throw new Error(`No advertisement found for uhrpUrl: ${uhrpUrl} uploaderIdentityKey: ${uploaderIdentityKey}`)
-  }
-
-  if (Date.now() > maxpiry * 1000) {
-    throw new Error(`Advertisement for uhrpUrl: ${uhrpUrl} has expired`)
-  }
-
-  return {
-    objectIdentifier,
-    name,
-    size,
-    contentType,
-    expiryTime: maxpiry
-  }
+  if (!latest) throw new Error('No active advertisement found for this uploader')
+  if (!forRenewal) return { ...latest, proof: undefined }
+  if (!BEEF) throw new Error('Missing advertisement proof')
+  const [txid, index] = latest.out.outpoint.split('.')
+  const tx = Transaction.fromBEEF(BEEF, txid)
+  const { fields } = PushDrop.decode(tx.outputs[Number(index)].lockingScript)
+  if (fields.length < 5) throw new Error('Incomplete advertisement')
+  return { ...latest, proof: { BEEF, fields } }
 }

@@ -1,11 +1,16 @@
 const assert = require('assert')
 const path = require('path')
-const { uploadHmacIsValid, validateUploadTarget } = require('../out/utils/uploadBoundary')
+const { newObjectID, uploadHmacIsValid, validateUploadTarget } = require('../out/utils/uploadBoundary')
 const { isAuthMiddlewarePath, isPaymentMiddlewarePath } = require('../out/utils/requestBoundary')
 
 const root = '/srv/uhrp/public/cdn'
 const objectID = '123456789ABCDEFGHJKLMN'
 const hmac = 'a'.repeat(64)
+
+const ids = [Buffer.from([0, 0, 1, ...Array(13).fill(255)]), Buffer.alloc(16, 23)]
+const regenerated = newObjectID(() => ids.shift())
+assert.strictEqual(ids.length, 0)
+assert.strictEqual(validateUploadTarget(root, regenerated, '4', 4, hmac).objectID, regenerated)
 
 const valid = validateUploadTarget(root, objectID, '4', 4, hmac)
 assert.strictEqual(valid.destination, path.join(root, objectID))
@@ -17,7 +22,10 @@ for (const invalid of ['../package.json', '../../out/index.js', '/etc/passwd', '
 assert.throws(() => validateUploadTarget(root, objectID, '5', 4, hmac), /Size mismatch/)
 assert.throws(() => validateUploadTarget(root, objectID, '4', 4, '00'), /Invalid upload authorization/)
 
-const postAuthPaths = new Set(['/quote', '/upload', '/list', '/renew', '/find'])
+const postAuthPaths = new Set(require('../out/routes').default.postAuth.map(route => route.path))
+assert.deepEqual(postAuthPaths, new Set(['/upload', '/list', '/renew', '/find']))
+assert.strictEqual(isAuthMiddlewarePath('/quote', postAuthPaths), false)
+assert.strictEqual(isPaymentMiddlewarePath('/quote', postAuthPaths), false)
 assert.strictEqual(isAuthMiddlewarePath('/.well-known/auth', postAuthPaths), true)
 assert.strictEqual(isPaymentMiddlewarePath('/.well-known/auth', postAuthPaths), false)
 assert.strictEqual(isAuthMiddlewarePath('/upload', postAuthPaths), true)

@@ -99,7 +99,7 @@ async function testCreate () {
 async function testRenew () {
   for (const outcome of ['success', 'failure-result', 'failure-throw']) {
     const broadcasts = deferred()
-    const calls = { locks: [], broadcasts: [], actions: [], signs: [], remembered: [], reads: [], prices: [] }
+    const calls = { locks: [], broadcasts: [], actions: [], signs: [], remembered: [] }
     const tags = [
       'uploader_identity_key_synthetic-uploader', `content_type_${contentType}`,
       'name_original-client.js', `size_${contentLength}`, `expiry_time_${future}`,
@@ -109,27 +109,23 @@ async function testRenew () {
     const handler = loadWith('../out/routes/renew', {
       '@bsv/sdk': sdkFixture(() => broadcasts.promise, calls),
       '../utils/walletSingleton': { getWallet: async () => ({
-        listOutputs: async args => {
-          calls.reads.push(args)
-          return { outputs: [{ outpoint: 'synthetic-previous-tx.0', tags }], BEEF: [1] }
-        },
         createAction: async action => {
           calls.actions.push(action)
           return { signableTransaction: { tx: [2], reference: 'synthetic-reference' } }
         },
         signAction: async action => { calls.signs.push(action); return { tx: [3], txid: 'synthetic-new-tx' } }
       }) },
-      '../utils/getMetadata': { getMetadata: async () => ({
-        objectIdentifier, name: 'name_original-client.js', size: `size_${contentLength}`,
-        contentType: `content_type_${contentType}`, expiryTime: future
-      }) },
-      '../utils/getPriceForFile': { default: async args => { calls.prices.push(args); return 10 } },
       '../utils/mimeTypeMiddleware': { rememberAdvertisementMime: (...args) => calls.remembered.push(args) }
     }).default.func
     let status, body
-    const res = { status (value) { status = value; return this }, json (value) { body = value; return this } }
+    const renewal = {
+      objectIdentifier, expiryTime: future, proof: { BEEF: [1], fields: [[1], [2], [3], [4], [5]] },
+      out: { outpoint: 'synthetic-previous-tx.0', tags }
+    }
+    const res = { locals: { renewal }, status (value) { status = value; return this }, json (value) { body = value; return this } }
     const work = quiet(() => handler({
       auth: { identityKey: 'synthetic-uploader' },
+      payment: { accepted: true, satoshisPaid: 17 },
       body: { uhrpUrl: 'uhrp://synthetic-hash', additionalMinutes: 7 }
     }, res))
     const settled = work.then(value => ({ value }), error => ({ error }))
@@ -151,6 +147,7 @@ async function testRenew () {
     if (outcome === 'success') {
       assert.equal(status, 200)
       assert.equal(body.status, 'success')
+      assert.equal(body.amount, 17)
       assert.equal(body.prevExpiryTime, future)
       assert.equal(body.newExpiryTime, future + 420)
       assert.deepEqual(calls.remembered, [[objectIdentifier, contentType, future + 420, contentLength]],

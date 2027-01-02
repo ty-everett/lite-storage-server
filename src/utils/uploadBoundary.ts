@@ -1,4 +1,6 @@
 import path from 'path'
+import { randomBytes } from 'node:crypto'
+import { Utils } from '@bsv/sdk'
 
 export interface ValidatedUploadTarget {
   objectID: string
@@ -8,6 +10,16 @@ export interface ValidatedUploadTarget {
 
 const base58ObjectID = /^[1-9A-HJ-NP-Za-km-z]{21,22}$/
 const sha256Hmac = /^[0-9a-f]{64}$/i
+
+// A leading zero can produce a shortened base58 ID. Never issue a paid URL
+// that the PUT route itself would reject.
+export function newObjectID (random: (size: number) => Buffer = randomBytes): string {
+  let id: string
+  do {
+    id = Utils.toBase58(Array.from(random(16)))
+  } while (!base58ObjectID.test(id))
+  return id
+}
 
 export function validateUploadTarget (
   cdnRoot: string,
